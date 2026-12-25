@@ -498,25 +498,14 @@
           inclusiveEndStr = TimeLayerCore.addDaysToDateStr(endStr, -1);
         }
       } else if (evt.start?.dateTime && evt.end?.dateTime) {
-        // 時間指定イベントだが、日をまたぐ（複数日にわたる）予定も日マタギバナーに統合
-        const sDate = TimeLayerCore.formatDateOnly(new Date(evt.start.dateTime));
-        const eDate = TimeLayerCore.formatDateOnly(new Date(evt.end.dateTime));
-        const diffDays = TimeLayerCore.getDayDifference(sDate, eDate);
-
-        // 終了時刻が 00:00 ちょうどで翌日扱いになっているだけのケースを除外
-        const endTime = new Date(evt.end.dateTime);
-        const isMidnightEnd = endTime.getHours() === 0 && endTime.getMinutes() === 0 && endTime.getSeconds() === 0;
-
-        if (diffDays > 1 || (diffDays === 1 && !isMidnightEnd)) {
+        // 時間指定イベントは Google カレンダー同様に24時間以上（または3暦日以上）のみ帯バナーへ
+        // 24時間未満の深夜またぎ予定は通常セルに1件表示して縦幅を圧縮する
+        const info = TimeLayerCore.analyzeTimedEvent(evt);
+        if (info.isLongMultiDay) {
           isBanner = true;
-          startStr = sDate;
-          totalDays = diffDays + (isMidnightEnd ? 0 : 1);
-          if (isMidnightEnd) {
-            const prev = new Date(endTime.getTime() - 1000);
-            inclusiveEndStr = TimeLayerCore.formatDateOnly(prev);
-          } else {
-            inclusiveEndStr = eDate;
-          }
+          startStr = info.startDateStr;
+          inclusiveEndStr = info.effectiveEndDateStr;
+          totalDays = info.spanDays;
         }
       }
 
@@ -633,15 +622,16 @@
     });
 
     timedEvents.forEach(evt => {
-      let evtDateKey = '';
-      if (evt.start?.dateTime) {
-        const d = new Date(evt.start.dateTime);
-        evtDateKey = TimeLayerCore.formatDateOnly(d);
-      }
-
-      const bucket = dayBuckets.find(b => b.dateKey === evtDateKey);
+      if (!evt.start?.dateTime) return;
+      const info = TimeLayerCore.analyzeTimedEvent(evt);
+      const bucket = dayBuckets.find(b => b.dateKey === info.startDateStr);
       if (bucket) {
         bucket.events.push(evt);
+      } else if (info.crossesMidnight && info.startDateStr < weekStartStr && info.effectiveEndDateStr >= weekStartStr) {
+        const rescueBucket = dayBuckets.find(b => b.dateKey === info.effectiveEndDateStr) || dayBuckets[0];
+        if (rescueBucket) {
+          rescueBucket.events.push(evt);
+        }
       }
     });
 
@@ -661,7 +651,7 @@
         cell.appendChild(emptyEl);
       } else {
         bucket.events.forEach(item => {
-          const itemEl = createEventItemElement(item);
+          const itemEl = createEventItemElement(item, bucket.dateKey);
           cell.appendChild(itemEl);
         });
       }
@@ -739,6 +729,8 @@
       });
     }
 
+    const weekStartStr = dayGroups[0].dateKey;
+
     events.forEach(evt => {
       if (evt.start?.date) {
         // 全日・日マタギ予定（複数日スパン対応）
@@ -754,21 +746,28 @@
           }
         });
       } else if (evt.start?.dateTime) {
-        const s = new Date(evt.start.dateTime);
-        const startStr = TimeLayerCore.formatDateOnly(s);
-        const e = evt.end?.dateTime ? new Date(evt.end.dateTime) : s;
-        const isMidnightEnd = e.getHours() === 0 && e.getMinutes() === 0 && e.getSeconds() === 0;
-        const effectiveEndDate = isMidnightEnd ? new Date(e.getTime() - 1000) : e;
-        const endStr = TimeLayerCore.formatDateOnly(effectiveEndDate);
-
-        dayGroups.forEach(group => {
-          if (group.dateKey >= startStr && group.dateKey <= endStr) {
-            group.items.push(evt);
+        const info = TimeLayerCore.analyzeTimedEvent(evt);
+        if (info.isLongMultiDay) {
+          dayGroups.forEach(group => {
+            if (group.dateKey >= info.startDateStr && group.dateKey <= info.effectiveEndDateStr) {
+              group.items.push(evt);
+              if (evt._isHoliday) {
+                group.holidays.push(evt.summary || TimeLayerCore.t('defaultHolidayName'));
+              }
+            }
+          });
+        } else {
+          const targetGroup = dayGroups.find(g => g.dateKey === info.startDateStr) ||
+            (info.crossesMidnight && info.startDateStr < weekStartStr && info.effectiveEndDateStr >= weekStartStr
+              ? (dayGroups.find(g => g.dateKey === info.effectiveEndDateStr) || dayGroups[0])
+              : null);
+          if (targetGroup) {
+            targetGroup.items.push(evt);
             if (evt._isHoliday) {
-              group.holidays.push(evt.summary || TimeLayerCore.t('defaultHolidayName'));
+              targetGroup.holidays.push(evt.summary || TimeLayerCore.t('defaultHolidayName'));
             }
           }
-        });
+        }
       }
     });
 
@@ -874,38 +873,7 @@
       itemEl.classList.add('is-holiday-item');
     }
 
-    let timeHtml = '';
-    if (item.start?.date) {
-      const startStr = item.start.date;
-      const endStr = item.end?.date || startStr;
-      const totalDays = Math.max(1, TimeLayerCore.getDayDifference(startStr, endStr));
-      if (totalDays > 1) {
-        timeHtml = `<span class="all-day-tag">${TimeLayerCore.escapeHtml(TimeLayerCore.t('allDayMulti', { days: totalDays }))}</span>`;
-      } else {
-        timeHtml = `<span class="all-day-tag">${TimeLayerCore.escapeHtml(TimeLayerCore.t('allDay'))}</span>`;
-      }
-    } else if (item.start?.dateTime) {
-      const s = new Date(item.start.dateTime);
-      const e = item.end?.dateTime ? new Date(item.end.dateTime) : null;
-      if (e) {
-        const sStr = TimeLayerCore.formatDateOnly(s);
-        const isMidnight = e.getHours() === 0 && e.getMinutes() === 0 && e.getSeconds() === 0;
-        const eStr = TimeLayerCore.formatDateOnly(isMidnight ? new Date(e.getTime() - 1000) : e);
-        if (sStr !== eStr && currentDateKey) {
-          if (currentDateKey === sStr) {
-            timeHtml = `<span class="event-time">${TimeLayerCore.escapeHtml(TimeLayerCore.t('timeStartOnly', { time: TimeLayerCore.formatTime(s) }))}</span>`;
-          } else if (currentDateKey === eStr) {
-            timeHtml = `<span class="event-time">${TimeLayerCore.escapeHtml(TimeLayerCore.t('timeEndOnly', { time: TimeLayerCore.formatTime(e) }))}</span>`;
-          } else {
-            timeHtml = `<span class="event-time">${TimeLayerCore.escapeHtml(TimeLayerCore.t('allDayCont'))}</span>`;
-          }
-        } else {
-          timeHtml = `<span class="event-time">${TimeLayerCore.formatTime(s)} - ${TimeLayerCore.formatTime(e)}</span>`;
-        }
-      } else {
-        timeHtml = `<span class="event-time">${TimeLayerCore.formatTime(s)}</span>`;
-      }
-    }
+    const timeHtml = TimeLayerCore.formatEventTimeHtml(item, currentDateKey);
 
     const summary = item.summary || TimeLayerCore.t('untitledEvent');
     const location = item.location ? `<div class="event-location">📍 ${TimeLayerCore.escapeHtml(item.location)}</div>` : '';

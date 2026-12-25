@@ -1432,6 +1432,7 @@ body {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
 }
 
 .event-time {
@@ -1439,6 +1440,7 @@ body {
   font-weight: 700;
   color: var(--text-tertiary);
   font-feature-settings: "tnum";
+  white-space: nowrap;
 }
 
 .all-day-tag {
@@ -1464,7 +1466,8 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  min-width: 0;
 }
 
 .event-location {

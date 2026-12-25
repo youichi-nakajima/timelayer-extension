@@ -325,6 +325,7 @@
       multiDaySpan: '{days}日間',
       timeStartOnly: '{time}〜',
       timeEndOnly: '〜{time}',
+      timeRangeNextDay: '{start} - 翌{end}',
       allDayCont: '終日（継続）',
       syncedSidepanel: '同期: {time} ({count}カレンダー)',
       syncedDashboard: '同期完了: {time}',
@@ -422,6 +423,7 @@
       multiDaySpan: '{days}d',
       timeStartOnly: '{time}–',
       timeEndOnly: '–{time}',
+      timeRangeNextDay: '{start} - {end} (+1d)',
       allDayCont: 'All day (cont.)',
       syncedSidepanel: 'Synced: {time} ({count} cal)',
       syncedDashboard: 'Synced: {time}',
@@ -603,10 +605,92 @@
     return `${range.year} (${startStr} – ${endStr})`;
   }
 
+  const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
   function formatTime(dateObj) {
     const h = String(dateObj.getHours()).padStart(2, '0');
     const m = String(dateObj.getMinutes()).padStart(2, '0');
     return `${h}:${m}`;
+  }
+
+  function analyzeTimedEvent(evt) {
+    const start = new Date(evt.start.dateTime);
+    const end = evt.end?.dateTime ? new Date(evt.end.dateTime) : null;
+    const startDateStr = formatDateOnly(start);
+
+    if (!end) {
+      return {
+        start,
+        end: null,
+        startDateStr,
+        effectiveEndDateStr: startDateStr,
+        spanDays: 1,
+        durationMs: 0,
+        isMidnightEnd: false,
+        isLongMultiDay: false,
+        crossesMidnight: false
+      };
+    }
+
+    const durationMs = Math.max(0, end.getTime() - start.getTime());
+    const isMidnightEnd = end.getHours() === 0 && end.getMinutes() === 0 && end.getSeconds() === 0 && end.getMilliseconds() === 0;
+    const effectiveEnd = (isMidnightEnd && durationMs > 0) ? new Date(end.getTime() - 1000) : end;
+    const effectiveEndDateStr = formatDateOnly(effectiveEnd);
+    const spanDays = Math.max(1, getDayDifference(startDateStr, effectiveEndDateStr) + 1);
+    const crossesMidnight = effectiveEndDateStr > startDateStr;
+    const isLongMultiDay = durationMs >= MS_PER_DAY || spanDays >= 3;
+
+    return {
+      start,
+      end,
+      startDateStr,
+      effectiveEndDateStr,
+      spanDays,
+      durationMs,
+      isMidnightEnd,
+      isLongMultiDay,
+      crossesMidnight
+    };
+  }
+
+  function formatEventTimeHtml(item, currentDateKey) {
+    if (item.start?.date) {
+      const startStr = item.start.date;
+      const endStr = item.end?.date || startStr;
+      const totalDays = Math.max(1, getDayDifference(startStr, endStr));
+      if (totalDays > 1) {
+        return `<span class="all-day-tag">${escapeHtml(t('allDayMulti', { days: totalDays }))}</span>`;
+      }
+      return `<span class="all-day-tag">${escapeHtml(t('allDay'))}</span>`;
+    }
+
+    if (item.start?.dateTime) {
+      const info = analyzeTimedEvent(item);
+      if (!info.end) {
+        return `<span class="event-time">${formatTime(info.start)}</span>`;
+      }
+      if (info.crossesMidnight) {
+        if (!info.isLongMultiDay) {
+          if (currentDateKey && currentDateKey === info.effectiveEndDateStr && currentDateKey !== info.startDateStr) {
+            return `<span class="event-time">${escapeHtml(t('timeEndOnly', { time: formatTime(info.end) }))}</span>`;
+          }
+          return `<span class="event-time">${escapeHtml(t('timeRangeNextDay', { start: formatTime(info.start), end: formatTime(info.end) }))}</span>`;
+        }
+        if (currentDateKey) {
+          if (currentDateKey === info.startDateStr) {
+            return `<span class="event-time">${escapeHtml(t('timeStartOnly', { time: formatTime(info.start) }))}</span>`;
+          }
+          if (currentDateKey === info.effectiveEndDateStr) {
+            return `<span class="event-time">${escapeHtml(t('timeEndOnly', { time: formatTime(info.end) }))}</span>`;
+          }
+          return `<span class="event-time">${escapeHtml(t('allDayCont'))}</span>`;
+        }
+        return `<span class="event-time">${formatTime(info.start)} - ${formatTime(info.end)}</span>`;
+      }
+      return `<span class="event-time">${formatTime(info.start)} - ${formatTime(info.end)}</span>`;
+    }
+
+    return '';
   }
 
   function escapeHtml(str) {
@@ -953,6 +1037,8 @@
     formatRangeText,
     formatMatrixLayerDate,
     formatTime,
+    analyzeTimedEvent,
+    formatEventTimeHtml,
     escapeHtml,
     resolveTheme,
     getStoredSelectedCalendarIds,

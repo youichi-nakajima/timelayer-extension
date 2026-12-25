@@ -390,6 +390,8 @@
       dayGroups.set(key, { date: d, items: [], holidays: [] });
     }
 
+    const weekStartStr = TimeLayerCore.formatDateOnly(weekStartDate);
+
     events.forEach(evt => {
       if (evt.start?.date) {
         // 終日・複数日予定（全日スパン対応）
@@ -405,22 +407,29 @@
           }
         });
       } else if (evt.start?.dateTime) {
-        // 時間指定予定（日マタギ・複数日対応）
-        const s = new Date(evt.start.dateTime);
-        const startStr = TimeLayerCore.formatDateOnly(s);
-        const e = evt.end?.dateTime ? new Date(evt.end.dateTime) : s;
-        const isMidnightEnd = e.getHours() === 0 && e.getMinutes() === 0 && e.getSeconds() === 0;
-        const effectiveEndDate = isMidnightEnd ? new Date(e.getTime() - 1000) : e;
-        const endStr = TimeLayerCore.formatDateOnly(effectiveEndDate);
-
-        dayGroups.forEach((group, key) => {
-          if (key >= startStr && key <= endStr) {
-            group.items.push(evt);
+        // 時間指定予定（24時間以上・3暦日以上は全日スパン、未満の深夜またぎは開始日のみ）
+        const info = TimeLayerCore.analyzeTimedEvent(evt);
+        if (info.isLongMultiDay) {
+          dayGroups.forEach((group, key) => {
+            if (key >= info.startDateStr && key <= info.effectiveEndDateStr) {
+              group.items.push(evt);
+              if (evt._isHoliday) {
+                group.holidays.push(evt.summary || TimeLayerCore.t('defaultHolidayName'));
+              }
+            }
+          });
+        } else {
+          const targetGroup = dayGroups.get(info.startDateStr) ||
+            (info.crossesMidnight && info.startDateStr < weekStartStr && info.effectiveEndDateStr >= weekStartStr
+              ? (dayGroups.get(info.effectiveEndDateStr) || dayGroups.get(weekStartStr))
+              : null);
+          if (targetGroup) {
+            targetGroup.items.push(evt);
             if (evt._isHoliday) {
-              group.holidays.push(evt.summary || TimeLayerCore.t('defaultHolidayName'));
+              targetGroup.holidays.push(evt.summary || TimeLayerCore.t('defaultHolidayName'));
             }
           }
-        });
+        }
       }
     });
 
@@ -485,38 +494,7 @@
     }
 
     // 時間の表示判定（日マタギ・複数日対応）
-    let timeHtml = '';
-    if (item.start?.date) {
-      const startStr = item.start.date;
-      const endStr = item.end?.date || startStr;
-      const totalDays = Math.max(1, TimeLayerCore.getDayDifference(startStr, endStr));
-      if (totalDays > 1) {
-        timeHtml = `<span class="all-day-tag">${TimeLayerCore.escapeHtml(TimeLayerCore.t('allDayMulti', { days: totalDays }))}</span>`;
-      } else {
-        timeHtml = `<span class="all-day-tag">${TimeLayerCore.escapeHtml(TimeLayerCore.t('allDay'))}</span>`;
-      }
-    } else if (item.start?.dateTime) {
-      const s = new Date(item.start.dateTime);
-      const e = item.end?.dateTime ? new Date(item.end.dateTime) : null;
-      if (e) {
-        const sStr = TimeLayerCore.formatDateOnly(s);
-        const isMidnight = e.getHours() === 0 && e.getMinutes() === 0 && e.getSeconds() === 0;
-        const eStr = TimeLayerCore.formatDateOnly(isMidnight ? new Date(e.getTime() - 1000) : e);
-        if (sStr !== eStr && currentDateKey) {
-          if (currentDateKey === sStr) {
-            timeHtml = `<span class="event-time">${TimeLayerCore.escapeHtml(TimeLayerCore.t('timeStartOnly', { time: TimeLayerCore.formatTime(s) }))}</span>`;
-          } else if (currentDateKey === eStr) {
-            timeHtml = `<span class="event-time">${TimeLayerCore.escapeHtml(TimeLayerCore.t('timeEndOnly', { time: TimeLayerCore.formatTime(e) }))}</span>`;
-          } else {
-            timeHtml = `<span class="event-time">${TimeLayerCore.escapeHtml(TimeLayerCore.t('allDayCont'))}</span>`;
-          }
-        } else {
-          timeHtml = `<span class="event-time">${TimeLayerCore.formatTime(s)} - ${TimeLayerCore.formatTime(e)}</span>`;
-        }
-      } else {
-        timeHtml = `<span class="event-time">${TimeLayerCore.formatTime(s)}</span>`;
-      }
-    }
+    const timeHtml = TimeLayerCore.formatEventTimeHtml(item, currentDateKey);
 
     const summary = item.summary || TimeLayerCore.t('untitledEvent');
     const location = item.location ? `<div class="event-location">📍 ${TimeLayerCore.escapeHtml(item.location)}</div>` : '';
